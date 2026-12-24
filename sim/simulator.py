@@ -3,7 +3,7 @@
     python sim/simulator.py --base http://localhost:8000 --riders 100 --orders 200 --duration 120
 
 Riders ping every 5s, poll offers, accept, drive to the restaurant, pick up, drive to the customer, deliver.
-Ends with a report: assignments, double-assignment check, capacity check, READY->assigned latency.
+Ends with a report: assignments, double-assignment check, READY->assigned latency.
 """
 import argparse
 import asyncio

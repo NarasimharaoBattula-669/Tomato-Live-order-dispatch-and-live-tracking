@@ -2,7 +2,10 @@
 
 FastAPI · PostgreSQL · Redis (GEO, Streams, Pub/Sub, Lua) · SSE
 
-**Live:** https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app · [API docs](https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/docs)
+**Live:** https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app ·
+[API docs](https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/docs) ·
+[**Live tracking demo**](https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/demo) (click *Start live demo*) ·
+[metrics](https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/metrics)
 
 ### Results on the live deployment
 
@@ -13,11 +16,11 @@ FastAPI · PostgreSQL · Redis (GEO, Streams, Pub/Sub, Lua) · SSE
 |---|---|
 | Orders made READY | 200 |
 | Double assignments | **0** |
-| Riders over capacity | **0** |
-| READY → rider assigned | p50 **3.0s**, p95 **9.3s** (includes client→Railway network round trips and 1s offer polling) |
-| Rejections | 5 × `OFFER_RELEASED` (spare offers handed back when a rider filled up — expected) |
+| READY → rider assigned | p50 **1.6s**, p95 **3.8s** (includes client→Railway network round trips and 1s offer polling) |
+| Rejections | 2 × `OFFER_RELEASED` (spare offers handed back when a rider filled up — expected) |
 
 Locally (same simulator, no network hop): 200/200 assigned, 0 double assignments, p95 2.8s.
+The simulator does not measure rider capacity; that limit is asserted against the database in `tests/test_dispatch.py`.
 
 ```mermaid
 flowchart LR
@@ -89,13 +92,15 @@ Roles: `customer`, `restaurant`, `rider`, `admin` (the `admins` count is optiona
 | M5 | SSE tracking with live location, status and ETA | ✅ Done |
 | M6 | HMAC webhook, replay/forgery rejection, payment gates acceptance | ✅ Done |
 | M7 | AI support via tool calls, delay classification for ops | ✅ Done (LLM optional, deterministic fallback) |
-| G1 | Integration tests for dispatch races | ✅ Done (32 tests) |
+| G1 | Integration tests for dispatch races | ✅ Done (full suite: 39 tests) |
 | G2 | Simulator: 200 orders, 100 moving riders | ✅ Done |
 | Bonus | Batching 2 orders per rider | ✅ Done |
 | Bonus | Surge-aware assignment | ✅ Done |
 | Bonus | Rate limiting | ✅ Done |
 | Extra | Rider decline endpoint (instant re-offer) | ✅ Done |
-| — | Frontend | ⬜ Not built (optional in brief) |
+| Extra | Admin bootstrap + user management endpoints, `/auth/me`, token refresh | ✅ Done |
+| Extra | Prometheus `/metrics` (HTTP latency histograms, dispatch counters, queue depth, online riders, surge) | ✅ Done |
+| Extra | Live tracking map page `/demo` (optional frontend) | ✅ Done |
 | — | Alembic migrations | ⬜ Not built (`create_all` on startup) |
 
 ## Module layout (ports & adapters)
@@ -132,6 +137,12 @@ All errors: `{"error": {"code": "ILLEGAL_TRANSITION", "message": "...", "details
 | POST | `/api/payments/webhook` | provider (HMAC) |
 | POST | `/api/support/ask` `{"question","order_id?"}` | customer |
 | GET | `/api/ops/delays`, `/api/ops/stats` | admin |
+| POST | `/api/auth/admin-token` (header `X-Admin-Key`) | bootstrap an admin JWT when `ADMIN_API_KEY` is set |
+| POST | `/api/admin/users` `{"role","name","location?","capacity?"}` | admin: create any actor, returns its JWT |
+| GET / POST | `/api/auth/me`, `/api/auth/refresh` | any authenticated user |
+| GET | `/metrics` | Prometheus exposition |
+| GET | `/demo` | live tracking map (Leaflet + SSE) |
+| POST | `/api/eval/demo` | test hook: runs one self-driving delivery for the demo page |
 | POST | `/api/eval/actors` | test hook (`ENABLE_EVAL=true`); also accepts optional `admins: n`, `spread_km` |
 
 Order create body: `{"restaurant_id", "items":[{"name","qty","price"}], "total?", "dropoff?":{"lat","lng"}}`.
@@ -207,6 +218,19 @@ Without a key, the deterministic composer answers from the same tools. Response 
 
 Delay reasons (also at `/api/ops/delays` for ops): `payment_pending`, `restaurant_not_accepted`, `prep_overrun`,
 `no_rider_available`, `rider_offline`, `rider_stalled`, `long_distance`, `on_track`.
+
+## Observability
+
+`GET /metrics` exposes Prometheus text: `http_requests_total` and `http_request_duration_seconds` (per route template
+and status class), `dispatch_{processed,offered,no_rider,expired,evicted}_total`, `dispatch_queue_depth`,
+`riders_online` and `dispatch_surge_factor`. `/api/ops/stats` and `/api/ops/delays` give the same picture as JSON for admins.
+
+## Live tracking demo
+
+Open `/demo` and click **Start live demo**. The server runs one full delivery through the real services:
+a signed webhook, restaurant accept and ready, a dispatch offer, rider acceptance, a rider driving with 1 ping/s,
+pickup and delivery. The page follows it over SSE: rider marker and trail, progress steps and a live ETA. To watch any
+order, open `/demo?order=<id>&token=<customer JWT>`. Leaflet is served from the app itself (`app/static/leaflet`, BSD-2).
 
 ## Bonus
 
