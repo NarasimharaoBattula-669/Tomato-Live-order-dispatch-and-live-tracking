@@ -154,16 +154,20 @@ class OrderService:
             values = {"status": target, "updated_at": now, _STAMP[target]: now}
             if target == OrderStatus.CANCELLED:
                 values["cancel_reason"] = reason or f"cancelled by {p.role}"
+            # Lock order everywhere is offers -> rider -> order (same as accept()), so there is no deadlock cycle.
             if target == OrderStatus.CANCELLED:
-                # lock order: offers before order, same as accept() -> no deadlock cycle
                 await s.execute(update(Offer).where(Offer.order_id == order_id, Offer.status == "pending").values(status="cancelled"))
-            # optimistic concurrency: only succeeds if nobody moved the order meanwhile
-            res = await s.execute(update(Order).where(Order.id == order_id, Order.status == current).values(**values))
+            # Re-read: an accept() may have assigned a rider after we loaded the order.
+            rider_id = await s.scalar(select(Order.rider_id).where(Order.id == order_id))
+            if target in (OrderStatus.DELIVERED, OrderStatus.CANCELLED) and rider_id:
+                await s.execute(update(Rider).where(Rider.id == rider_id, Rider.load > 0).values(load=Rider.load - 1))
+            # optimistic concurrency: only succeeds if status and rider are still what we just read
+            res = await s.execute(update(Order).where(Order.id == order_id, Order.status == current,
+                                                      Order.rider_id.is_not_distinct_from(rider_id))
+                                  .values(**values).execution_options(synchronize_session=False))
             if res.rowcount != 1:
-                await s.rollback()
+                await s.rollback()  # also undoes the load change above
                 raise Conflict("Order was modified concurrently, retry", code="CONCURRENT_UPDATE")
-            if target in (OrderStatus.DELIVERED, OrderStatus.CANCELLED) and o.rider_id:
-                await s.execute(update(Rider).where(Rider.id == o.rider_id, Rider.load > 0).values(load=Rider.load - 1))
             s.add(OrderEvent(order_id=order_id, type="order.status_changed",
                              data={"from": current, "to": target, "by": p.role, "reason": reason}))
             await s.commit()

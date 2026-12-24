@@ -198,3 +198,19 @@ async def test_eta_speed_ignores_waiting(client):
         t, lat = t + 5, lat + 30 / 3600 * 5 / 111.2
         pos = await loc.upsert("r", lat, lng, t)
     assert 27 < pos.travel_speed_kmh < 31
+
+
+async def test_cancel_racing_accept_never_leaks_rider_slot(client):
+    a = await actors(client, riders=1, spread_km=0.0)
+    r, cust, rest, admin = a["riders"][0], a["customers"][0], a["restaurants"][0], a["admins"][0]
+    for _ in range(15):
+        o = await to_ready(client, cust, rest)
+        offers = await wait_offer(client, r)
+        assert offers and offers[0]["order_id"] == o["id"]
+        accept, cancel = await asyncio.gather(
+            client.post(f"/api/riders/{r['id']}/offers/{offers[0]['offer_id']}/accept", headers=auth(r["token"])),
+            client.post(f"/api/orders/{o['id']}/status", json={"status": "CANCELLED"}, headers=auth(admin["token"])))
+        assert accept.status_code in (200, 409) and cancel.status_code == 200, (accept.text, cancel.text)
+        async with client.app.state.container.db.session() as s:
+            assert (await s.get(Order, o["id"])).status == "CANCELLED"
+            assert (await s.get(Rider, r["id"])).load == 0
