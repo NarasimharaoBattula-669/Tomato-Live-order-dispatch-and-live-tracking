@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato Live · tracking</title>
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+<style>
+  :root { --red:#e23744; --ink:#1c1c1c; --muted:#6b6b6b; --line:#ececec; --bg:#fafafa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg);
+         display:grid; grid-template-columns:minmax(300px,380px) 1fr; height:100vh; }
+  aside { background:#fff; border-right:1px solid var(--line); padding:22px; overflow:auto; display:flex; flex-direction:column; gap:18px; }
+  h1 { font-size:20px; margin:0; } h1 span { color:var(--red); }
+  .sub { color:var(--muted); font-size:13px; margin-top:2px; }
+  #map { height:100vh; }
+  .eta { font-size:44px; font-weight:700; letter-spacing:-1px; line-height:1; }
+  .eta small { font-size:15px; font-weight:500; color:var(--muted); letter-spacing:0; }
+  .steps { list-style:none; padding:0; margin:0; }
+  .steps li { display:flex; align-items:center; gap:10px; padding:7px 0; color:var(--muted); }
+  .steps li::before { content:""; width:12px; height:12px; border-radius:50%; border:2px solid #cfcfcf; flex:none; }
+  .steps li.done { color:var(--ink); } .steps li.done::before { background:var(--red); border-color:var(--red); }
+  .steps li.now { color:var(--ink); font-weight:600; } .steps li.now::before { border-color:var(--red); box-shadow:0 0 0 4px #e2374422; }
+  button { background:var(--red); color:#fff; border:0; border-radius:8px; padding:11px 16px; font:600 15px system-ui; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .k { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  #log { font:12px/1.5 ui-monospace,Menlo,monospace; color:#444; max-height:220px; overflow:auto; white-space:pre-wrap; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:99px; background:#f2f2f2; font-size:12px; }
+  .pill.live { background:#e6f6ea; color:#17803d; }
+  @media (max-width:760px){ body{grid-template-columns:1fr; grid-template-rows:auto 55vh;} #map{height:55vh;} aside{border-right:0;} }
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <h1><span>Tomato</span> Live</h1>
+    <div class="sub">Order tracking over Server-Sent Events</div>
+  </div>
+  <div id="start" class="card">
+    <div style="margin-bottom:10px">Run one full delivery through the real API: payment webhook → restaurant → dispatch → rider.</div>
+    <button id="go">Start live demo</button>
+  </div>
+  <div>
+    <div class="k">Arriving in</div>
+    <div class="eta" id="eta">—</div>
+  </div>
+  <ul class="steps" id="steps">
+    <li data-s="PLACED">Order placed</li>
+    <li data-s="PAID">Payment confirmed</li>
+    <li data-s="ACCEPTED">Restaurant accepted</li>
+    <li data-s="READY">Food ready</li>
+    <li data-s="ASSIGNED">Rider assigned</li>
+    <li data-s="PICKED_UP">Picked up</li>
+    <li data-s="DELIVERED">Delivered</li>
+  </ul>
+  <div class="card">
+    <div class="k">Stream <span class="pill" id="conn">idle</span></div>
+    <div id="log"></div>
+  </div>
+</aside>
+<div id="map"></div>
+<script src="/static/leaflet/leaflet.js"></script>
+<script>
+const qs = new URLSearchParams(location.search);
+const map = L.map('map').setView([12.9716, 77.5946], 14);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+  { attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 19 }).addTo(map);
+const dot = (c, r = 9) => L.divIcon({ className: '', iconSize: [r * 2, r * 2],
+  html: `<div style="width:${r*2}px;height:${r*2}px;border-radius:50%;background:${c};border:3px solid #fff;box-shadow:0 1px 4px #0005"></div>` });
+let riderM = null, trail = L.polyline([], { color: '#e23744', weight: 4, opacity: .7 }).addTo(map);
+const order = ['PLACED','PAID','ACCEPTED','READY','ASSIGNED','PICKED_UP','DELIVERED'];
+let reached = new Set(['PLACED']);
+
+function log(t) { const el = document.getElementById('log'); el.textContent = `${new Date().toLocaleTimeString()}  ${t}\n` + el.textContent; }
+function paint() {
+  let last = -1; order.forEach((s, i) => { if (reached.has(s)) last = i; });
+  document.querySelectorAll('#steps li').forEach((li, i) => {
+    li.className = i < last ? 'done' : i === last ? (last === order.length - 1 ? 'done' : 'now') : '';
+  });
+}
+function apply(d) {
+  if (d.status) { reached.add(d.status); order.slice(0, order.indexOf(d.status)).forEach(s => reached.add(s)); }
+  if (d.rider_id) reached.add('ASSIGNED');
+  if (d.status === 'ACCEPTED' || d.status === 'READY' || d.rider_id) reached.add('PAID');
+  paint();
+  const eta = document.getElementById('eta');
+  if (d.status === 'DELIVERED') eta.innerHTML = 'Delivered';
+  else if (d.eta_seconds != null) eta.innerHTML = `${Math.max(1, Math.round(d.eta_seconds / 60))} <small>min</small>`;
+  if (d.rider) {
+    const p = [d.rider.lat, d.rider.lng];
+    if (!riderM) riderM = L.marker(p, { icon: dot('#e23744', 10), zIndexOffset: 1000 }).addTo(map).bindTooltip('Rider');
+    else riderM.setLatLng(p);
+    trail.addLatLng(p);
+  }
+}
+async function watch(id, token) {
+  const o = await (await fetch(`/api/orders/${id}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+  if (o.error) { log('error: ' + o.error.message); return; }
+  L.marker([o.pickup.lat, o.pickup.lng], { icon: dot('#1c1c1c') }).addTo(map).bindTooltip('Restaurant');
+  L.marker([o.dropoff.lat, o.dropoff.lng], { icon: dot('#2f7cf6') }).addTo(map).bindTooltip('You');
+  map.fitBounds([[o.pickup.lat, o.pickup.lng], [o.dropoff.lat, o.dropoff.lng]], { padding: [80, 80] });
+  if (o.payment_status === 'PAID') reached.add('PAID');
+  const es = new EventSource(`/api/orders/${id}/track?token=${encodeURIComponent(token)}`);
+  const conn = document.getElementById('conn');
+  es.onopen = () => { conn.textContent = 'live'; conn.className = 'pill live'; };
+  es.onerror = () => { conn.textContent = 'closed'; conn.className = 'pill'; es.close(); };
+  ['snapshot','location','order.status_changed','order.rider_assigned','order.paid'].forEach(t =>
+    es.addEventListener(t, ev => {
+      const d = JSON.parse(ev.data);
+      if (t === 'order.paid') reached.add('PAID');
+      apply(d);
+      if (t !== 'location') log(`${t}  ${d.status}${d.eta_seconds != null ? '  eta ' + d.eta_seconds + 's' : ''}`);
+      if (d.status === 'DELIVERED') { es.close(); conn.textContent = 'done'; conn.className = 'pill'; }
+    }));
+}
+document.getElementById('go').onclick = async (e) => {
+  e.target.disabled = true;
+  const r = await (await fetch('/api/eval/demo', { method: 'POST' })).json();
+  if (r.error) { log('demo unavailable: ' + r.error.message); e.target.disabled = false; return; }
+  history.replaceState(null, '', r.watch);
+  document.getElementById('start').style.display = 'none';
+  watch(r.order_id, r.customer_token);
+};
+if (qs.get('order') && qs.get('token')) { document.getElementById('start').style.display = 'none'; watch(qs.get('order'), qs.get('token')); }
+paint();
+</script>
+</body>
+</html>

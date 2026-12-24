@@ -1,9 +1,13 @@
 import logging
 from contextlib import asynccontextmanager
 
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.auth_routes import router as auth_router
+from app.api.demo import router as demo_router
 from app.api.routes import eval_router, install_rate_limit, router
 from app.config import Settings
 from app.container import Container, build_container
@@ -38,6 +42,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_metrics(app, lambda: getattr(app.state, "container", None))
     app.include_router(router)
     app.include_router(auth_router)
+    app.include_router(demo_router)
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     app.include_router(eval_router)
 
     @app.get("/health", tags=["ops"])
