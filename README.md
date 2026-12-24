@@ -92,7 +92,7 @@ Roles: `customer`, `restaurant`, `rider`, `admin` (the `admins` count is optiona
 | M5 | SSE tracking with live location, status and ETA | ✅ Done |
 | M6 | HMAC webhook, replay/forgery rejection, payment gates acceptance | ✅ Done |
 | M7 | AI support via tool calls, delay classification for ops | ✅ Done (LLM optional, deterministic fallback) |
-| G1 | Integration tests for dispatch races | ✅ Done (full suite: 40 tests) |
+| G1 | Integration tests for dispatch races | ✅ Done (full suite: 44 tests) |
 | G2 | Simulator: 200 orders, 100 moving riders | ✅ Done |
 | Bonus | Batching 2 orders per rider | ✅ Done |
 | Bonus | Surge-aware assignment | ✅ Done |
