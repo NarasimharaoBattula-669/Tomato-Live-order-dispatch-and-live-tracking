@@ -25,21 +25,28 @@ return ids
 
 
 class RedisLocationStore:
-    def __init__(self, r: aioredis.Redis, max_speed_kmh: float = 80.0):
+    def __init__(self, r: aioredis.Redis, max_speed_kmh: float = 80.0, default_speed_kmh: float = 20.0,
+                 moving_kmh: float = 5.0):
         self.r = r
         self.max_speed = max_speed_kmh
+        self.default_speed = default_speed_kmh
+        self.moving = moving_kmh
         self._evict = r.register_script(_EVICT_LUA)
 
     async def upsert(self, rider_id: str, lat: float, lng: float, ts: float) -> RiderPosition:
         key = POS_KEY.format(rider_id)
         prev = await self.r.hgetall(key)
         speed = float(prev["speed"]) if prev.get("speed") else None
+        travel = float(prev.get("travel") or self.default_speed)
         if prev.get("ts"):
             dt = ts - float(prev["ts"])
             if 0.5 < dt < 120:
                 sample = haversine_km(float(prev["lat"]), float(prev["lng"]), lat, lng) / dt * 3600
-                speed = ewma(speed, min(sample, self.max_speed))
-        mapping = {"lat": lat, "lng": lng, "ts": ts}
+                sample = min(sample, self.max_speed)
+                speed = ewma(speed, sample)
+                if sample >= self.moving:  # waiting at a restaurant or light must not inflate the ETA
+                    travel = ewma(travel, sample)
+        mapping = {"lat": lat, "lng": lng, "ts": ts, "travel": round(travel, 3)}
         if speed is not None:
             mapping["speed"] = round(speed, 3)
         async with self.r.pipeline(transaction=True) as p:
@@ -48,14 +55,15 @@ class RedisLocationStore:
             p.hset(key, mapping=mapping)
             p.expire(key, 3600)
             await p.execute()
-        return RiderPosition(rider_id, lat, lng, ts, speed)
+        return RiderPosition(rider_id, lat, lng, ts, speed, travel)
 
     async def get(self, rider_id: str) -> RiderPosition | None:
         h = await self.r.hgetall(POS_KEY.format(rider_id))
         if not h:
             return None
         return RiderPosition(rider_id, float(h["lat"]), float(h["lng"]), float(h["ts"]),
-                             float(h["speed"]) if h.get("speed") else None)
+                             float(h["speed"]) if h.get("speed") else None,
+                             float(h["travel"]) if h.get("travel") else None)
 
     async def nearest(self, lat: float, lng: float, radius_km: float, limit: int) -> list[tuple[str, float]]:
         res = await self.r.geosearch(GEO_KEY, longitude=lng, latitude=lat, radius=radius_km, unit="km",

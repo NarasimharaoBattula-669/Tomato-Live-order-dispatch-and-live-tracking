@@ -92,7 +92,7 @@ Roles: `customer`, `restaurant`, `rider`, `admin` (the `admins` count is optiona
 | M5 | SSE tracking with live location, status and ETA | ✅ Done |
 | M6 | HMAC webhook, replay/forgery rejection, payment gates acceptance | ✅ Done |
 | M7 | AI support via tool calls, delay classification for ops | ✅ Done (LLM optional, deterministic fallback) |
-| G1 | Integration tests for dispatch races | ✅ Done (full suite: 39 tests) |
+| G1 | Integration tests for dispatch races | ✅ Done (full suite: 40 tests) |
 | G2 | Simulator: 200 orders, 100 moving riders | ✅ Done |
 | Bonus | Batching 2 orders per rider | ✅ Done |
 | Bonus | Surge-aware assignment | ✅ Done |
@@ -165,7 +165,7 @@ data: {"order_id","status","rider_id","rider":{"lat","lng","ts","speed_kmh"},"et
 Heartbeat comment every ~15s; stream closes after DELIVERED/CANCELLED.
 
 **ETA:** before pickup `rider→restaurant→customer`, after pickup `rider→customer`; haversine × 1.3 road factor ÷ rider
-speed (EWMA of recent pings, floor 10 km/h, default 20 km/h). Before a rider exists: prep buffer + ride time.
+speed (EWMA of pings while moving, starting from 20 km/h, floor 10 km/h; stops don't inflate it). Before a rider exists: prep buffer + ride time.
 
 ## State machine
 

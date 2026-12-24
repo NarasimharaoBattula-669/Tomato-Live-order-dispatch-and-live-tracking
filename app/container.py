@@ -69,7 +69,7 @@ async def build_container(settings: Settings | None = None) -> Container:
     await db.create_all()
     r = aioredis.from_url(s.redis_url, decode_responses=True, max_connections=200)
     events = EventDispatcher()
-    loc, bus, queue = RedisLocationStore(r), RedisEventBus(r), RedisStreamQueue(r)
+    loc, bus, queue = RedisLocationStore(r, default_speed_kmh=s.default_speed_kmh), RedisEventBus(r), RedisStreamQueue(r)
     orders = OrderService(db, events)
     tracking = TrackingService(db, loc, bus, s)
     dispatch = DispatchService(db, loc, queue, events, s)

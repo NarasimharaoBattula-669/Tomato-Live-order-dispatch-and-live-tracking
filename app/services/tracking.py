@@ -41,7 +41,7 @@ class TrackingService:
         return self._snapshot(o, pos)
 
     def _snapshot(self, o: Order, pos) -> dict:
-        speed = (pos.speed_kmh if pos and pos.speed_kmh else None) or self.cfg.default_speed_kmh
+        speed = (pos.travel_speed_kmh if pos else None) or self.cfg.default_speed_kmh
         status = OrderStatus(o.status)
         eta = None
         if status in (OrderStatus.READY, OrderStatus.PICKED_UP) and pos:

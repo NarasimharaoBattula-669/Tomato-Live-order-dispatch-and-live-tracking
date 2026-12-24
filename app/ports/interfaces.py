@@ -13,7 +13,8 @@ class RiderPosition:
     lat: float
     lng: float
     ts: float
-    speed_kmh: float | None = None
+    speed_kmh: float | None = None          # current speed, drops to ~0 when stopped
+    travel_speed_kmh: float | None = None   # smoothed speed while moving, used for ETA
 
 
 class LocationStore(Protocol):

@@ -182,3 +182,19 @@ async def test_safety_net_does_not_duplicate_queued_jobs(make_client):
     for _ in range(5):
         assert await d.requeue_stuck() == 0  # all 3 already queued by the READY events
     assert await d.queue.depth() == base == 3
+
+
+async def test_eta_speed_ignores_waiting(client):
+    """A rider who waits, then sets off, must not make the ETA jump up."""
+    loc = client.app.state.container.dispatch.loc
+    lat, lng, t = CENTER["lat"], CENTER["lng"], 1_000_000.0
+    await loc.upsert("r", lat, lng, t)
+    for _ in range(12):  # one minute standing still
+        t += 5
+        pos = await loc.upsert("r", lat, lng, t)
+    assert pos.speed_kmh < 2, "stall detection still sees the stop"
+    assert pos.travel_speed_kmh == 20.0, "ETA keeps the default speed"
+    for _ in range(10):  # then ~30 km/h
+        t, lat = t + 5, lat + 30 / 3600 * 5 / 111.2
+        pos = await loc.upsert("r", lat, lng, t)
+    assert 27 < pos.travel_speed_kmh < 31

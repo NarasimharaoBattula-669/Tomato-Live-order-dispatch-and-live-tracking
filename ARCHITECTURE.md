@@ -85,7 +85,7 @@ Redis keys:
 |---|---|---|
 | `riders:geo` | GEO | online riders, nearest-rider search |
 | `riders:seen` | ZSET | last ping time → 60s offline eviction (atomic Lua) |
-| `rider:{id}:pos` | HASH | lat, lng, ts, EWMA speed (for ETA) |
+| `rider:{id}:pos` | HASH | lat, lng, ts, current speed (stall detection), travel speed while moving (ETA) |
 | `dispatch:stream` | STREAM + group | dispatch jobs, at-least-once delivery |
 | `dispatch:delayed` | ZSET | retry backoff when no rider is free |
 | `order:{id}` | Pub/Sub | live tracking fan-out to SSE |
