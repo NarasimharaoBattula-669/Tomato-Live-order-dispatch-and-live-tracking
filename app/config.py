@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     webhook_tolerance_seconds: int = 300
 
     enable_eval: bool = False
+    admin_api_key: str | None = None
     run_workers: bool = True
 
     offer_ttl_seconds: float = 30.0
