@@ -3,3 +3,6 @@ __pycache__/
 .env
 .pytest_cache/
 *.db
+.venv/
+venv/
+dump.rdb
