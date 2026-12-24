@@ -183,7 +183,9 @@ def install_rate_limit(app, get_container) -> None:
     async def _rl(request: Request, call_next):
         ct = get_container()
         path = request.url.path
-        if ct and path.startswith("/api/") and not path.startswith(("/api/eval", "/api/payments")) and "/track" not in path:
+        # Exempt: test hooks, provider webhooks, long-lived SSE, and rider hot paths (5s pings + offer polling).
+        hot = "/track" in path or (path.startswith("/api/riders/") and path.endswith(("/location", "/offers")))
+        if ct and path.startswith("/api/") and not path.startswith(("/api/eval", "/api/payments")) and not hot:
             auth = request.headers.get("authorization", "")
             key = hashlib.sha1(auth.encode()).hexdigest() if auth else (request.client.host if request.client else "anon")
             ok, remaining = await ct.rate_limiter.hit(key, ct.settings.rate_limit_per_minute, 60)

@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     batch_pickup_radius_km: float = 0.5
     batch_max_detour_km: float = 2.0
 
-    rate_limit_per_minute: int = 600
+    rate_limit_per_minute: int = 5000
 
     anthropic_api_key: str | None = None
     llm_model: str = "claude-haiku-5-5"

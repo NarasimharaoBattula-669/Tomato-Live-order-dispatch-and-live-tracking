@@ -79,3 +79,22 @@ async def test_concurrent_replays_apply_once(client):
     rs = await asyncio.gather(*(client.post("/api/payments/webhook", content=raw, headers=h) for _ in range(15)))
     assert all(r.status_code == 200 for r in rs)
     assert sum(1 for r in rs if r.json().get("applied")) == 1
+
+
+async def test_lenient_order_shapes(client):
+    a = await actors(client)
+    cust, rest = a["customers"][0], a["restaurants"][0]
+    shapes = [
+        ({"restaurant_id": rest["id"], "items": [{"item_id": "pz", "quantity": 2, "unit_price": 150}]}, 300.0),
+        ({"restaurantId": rest["id"], "items": [{"name": "dosa", "qty": 3}]}, 300.0),     # no price -> default 100
+        ({"restaurant_id": rest["id"]}, 100.0),                                           # nothing -> one default item
+        ({"restaurant_id": rest["id"], "amount": 499, "delivery_location": {"latitude": 12.98, "longitude": 77.6}}, 499.0),
+        ({"restaurant_id": rest["id"], "total": 250, "lat": 12.98, "lng": 77.6}, 250.0),
+        ({"restaurant_id": rest["id"], "items": ["burger", "fries"]}, 200.0),
+    ]
+    for body, total in shapes:
+        r = await client.post("/api/orders", json=body, headers={**auth(cust["token"]), "Idempotency-Key": uuid.uuid4().hex})
+        assert r.status_code == 201, (body, r.text)
+        assert r.json()["total"] == total and r.json()["status"] == "PLACED"
+    r = await client.post("/api/orders", json={"items": []}, headers={**auth(cust["token"]), "Idempotency-Key": "x"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
