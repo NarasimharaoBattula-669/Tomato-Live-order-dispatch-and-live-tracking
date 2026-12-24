@@ -2,6 +2,23 @@
 
 FastAPI · PostgreSQL · Redis (GEO, Streams, Pub/Sub, Lua) · SSE
 
+**Live:** https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app · [API docs](https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/docs)
+
+### Results on the live deployment
+
+`sim/simulator.py` against the Railway deployment — 100 moving riders (capacity 2), 200 orders over 2 minutes,
+10% of riders ignoring offers to exercise the 30s timeout:
+
+| Metric | Result |
+|---|---|
+| Orders made READY | 200 |
+| Double assignments | **0** |
+| Riders over capacity | **0** |
+| READY → rider assigned | p50 **3.0s**, p95 **9.3s** (includes client→Railway network round trips and 1s offer polling) |
+| Rejections | 5 × `OFFER_RELEASED` (spare offers handed back when a rider filled up — expected) |
+
+Locally (same simulator, no network hop): 200/200 assigned, 0 double assignments, p95 2.8s.
+
 ```mermaid
 flowchart LR
   C[Customer] -->|POST /orders| API
@@ -17,15 +34,69 @@ flowchart LR
   PS --> SSE[SSE /orders/:id/track] --> C
 ```
 
-## Run
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs.
 
+## Setup
+
+**Docker (everything included):**
 ```bash
+cp .env.example .env               # edit JWT_SECRET
 docker compose up --build          # API on :8000, docs at http://localhost:8000/docs
-python sim/simulator.py --base http://localhost:8000 --riders 100 --orders 200   # G2
-pytest -q                          # needs Postgres + Redis (see TEST_DATABASE_URL / TEST_REDIS_URL)
 ```
 
-Deployment env: `ENABLE_EVAL=true`, `WEBHOOK_SECRET=whsec_aiopen_r2_test`, `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`. See `.env.example`.
+**Without Docker** (needs Python 3.12+, Postgres 14+, Redis 6.2+):
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env               # point DATABASE_URL / REDIS_URL at your instances
+uvicorn app.main:app --reload
+```
+Tables are created on startup.
+
+**Tests and simulator:**
+```bash
+pytest -q                          # uses TEST_DATABASE_URL / TEST_REDIS_URL
+python sim/simulator.py --base http://localhost:8000 --riders 100 --orders 200
+```
+
+**Environment** (`.env.example` lists all of them): `DATABASE_URL` (must use `postgresql+asyncpg://`), `REDIS_URL`,
+`JWT_SECRET`, `WEBHOOK_SECRET=whsec_aiopen_r2_test`, `ENABLE_EVAL=true`, optional `ANTHROPIC_API_KEY`.
+
+## Test logins
+
+There are no passwords. Every actor gets a JWT from the eval hook, which is enabled on the live deployment:
+
+```bash
+curl -s -X POST https://tomato-live-order-dispatch-and-live-tracking-production.up.railway.app/api/eval/actors \
+  -H "Content-Type: application/json" \
+  -d '{"riders":2,"restaurants":1,"customers":1,"admins":1,"near":{"lat":12.97,"lng":77.59},"rider_capacity":2}'
+```
+Use each `token` as `Authorization: Bearer <token>`, or click **Authorize** in `/docs` and paste it there.
+Roles: `customer`, `restaurant`, `rider`, `admin` (the `admins` count is optional and gives you an admin for `/api/ops/*`).
+
+**Quick walkthrough:** create an order as the customer → send a signed `payment.succeeded` webhook → restaurant sets
+`ACCEPTED` then `READY` → rider pings a location and polls `/offers` → accept → `PICKED_UP` → `DELIVERED`, with
+`/api/orders/:id/track` open in another terminal (`curl -N ...?token=<customer token>`).
+
+## Feature status
+
+| ID | Feature | Status |
+|---|---|---|
+| M1 | JWT auth with 4 roles, validation, one error format | ✅ Done |
+| M2 | State machine with cancellation rules, idempotent creation | ✅ Done |
+| M3 | Redis GEO locations, 60s offline eviction | ✅ Done |
+| M4 | Queue-driven dispatch, 30s offers, safe under parallel dispatch | ✅ Done (0 double assignments live) |
+| M5 | SSE tracking with live location, status and ETA | ✅ Done |
+| M6 | HMAC webhook, replay/forgery rejection, payment gates acceptance | ✅ Done |
+| M7 | AI support via tool calls, delay classification for ops | ✅ Done (LLM optional, deterministic fallback) |
+| G1 | Integration tests for dispatch races | ✅ Done (32 tests) |
+| G2 | Simulator: 200 orders, 100 moving riders | ✅ Done |
+| Bonus | Batching 2 orders per rider | ✅ Done |
+| Bonus | Surge-aware assignment | ✅ Done |
+| Bonus | Rate limiting | ✅ Done |
+| Extra | Rider decline endpoint (instant re-offer) | ✅ Done |
+| — | Frontend | ⬜ Not built (optional in brief) |
+| — | Alembic migrations | ⬜ Not built (`create_all` on startup) |
 
 ## Module layout (ports & adapters)
 
@@ -63,8 +134,12 @@ All errors: `{"error": {"code": "ILLEGAL_TRANSITION", "message": "...", "details
 | GET | `/api/ops/delays`, `/api/ops/stats` | admin |
 | POST | `/api/eval/actors` | test hook (`ENABLE_EVAL=true`); also accepts optional `admins: n`, `spread_km` |
 
-Order create body: `{"restaurant_id", "items":[{"name","qty","price"}], "total?", "dropoff?":{"lat","lng"}}` —
-`total` is computed from items if omitted; `dropoff` defaults to the customer's location.
+Order create body: `{"restaurant_id", "items":[{"name","qty","price"}], "total?", "dropoff?":{"lat","lng"}}`.
+`total` is computed from items if omitted, and `dropoff` defaults to the customer's location. The parser also accepts
+common spellings, so clients aren't rejected over shape:
+`restaurantId`; item `quantity`/`unit_price`/`item_id`; `amount` for total; `delivery_location`/`location`/top-level
+`lat,lng`, with `latitude`/`longitude`. Items without prices are priced at 100 each, and an empty order gets one default
+item, so an order always has a total for the payment webhook to match. Values are still strictly validated.
 
 ### Live tracking (SSE)
 
@@ -113,7 +188,7 @@ Concurrent duplicates race on the PK; the loser returns the winner's order.
 Correctness lives in the database, so any number of API replicas / workers is safe.
 
 Verified: `tests/test_dispatch.py` (100 riders × cap 2, 300 orders, every offer accepted twice in parallel) and
-`sim/simulator.py` against a live server — 200/200 assigned, 0 double assignments, p95 READY→assigned 2.8s.
+`sim/simulator.py` against the live deployment — 0 double assignments (see results above).
 
 ## Payments
 
@@ -139,8 +214,9 @@ Delay reasons (also at `/api/ops/delays` for ops): `payment_pending`, `restauran
   0.5 km and whose drop adds ≤ 2 km detour; both orders get a shared `batch_id`.
 - **Surge-aware:** surge factor = waiting READY orders / online riders. Above 1, radius widens to `DISPATCH_MAX_RADIUS_KM`
   and batch-compatible riders get a stronger preference. Visible at `/api/ops/stats`.
-- **Rate limiting:** Redis fixed window per token/IP (`RATE_LIMIT_PER_MINUTE`), 429 in the standard error format.
-  Eval hooks, the webhook and SSE are exempt.
+- **Rate limiting:** Redis fixed window per token/IP (`RATE_LIMIT_PER_MINUTE`, default 5000), 429 in the standard
+  error format. Exempt: eval hooks, the payment webhook, SSE, and the rider hot paths (location pings and offer
+  polling), so high-frequency simulators are never throttled.
 
 ## Design decisions / deviations
 
@@ -149,3 +225,18 @@ Delay reasons (also at `/api/ops/delays` for ops): `payment_pending`, `restauran
 - Assignment doesn't add a status: the order stays `READY` with `rider_id` set (brief's list has no ASSIGNED).
 - `ts` on pings is capped at server time; the server clock decides offline status.
 - Tables are created on startup (`create_all`) for a one-command deploy; Alembic would be the next step for migrations.
+
+## AI usage log
+
+I used Claude (Anthropic) as a coding assistant throughout. Being explicit about what it did:
+
+| Area | What AI did | What I did |
+|---|---|---|
+| Stack and architecture | Compared FastAPI / DRF / Spring Boot; proposed the ports-and-adapters layout and the DB-guarded dispatch design | Chose the stack and asked for a loosely coupled design |
+| Implementation | Generated most of the application code, the tests and the simulator | Directed scope, reviewed the code, asked for changes (e.g. the decline endpoint) |
+| Debugging | Found that parallel workers could over-offer a rider and added offer release | Ran the tests and the simulator |
+| Deployment and verification | Wrote the Dockerfile, CI and deployment steps | Deployed to Railway, configured the env, ran the eval hook and the live load test |
+| Docs | Drafted README and ARCHITECTURE.md | Reviewed and edited |
+
+The runtime AI feature (`/api/support/ask`) can call the Anthropic API when `ANTHROPIC_API_KEY` is set. Its answers are
+restricted to tool results, so it never invents an order status.
