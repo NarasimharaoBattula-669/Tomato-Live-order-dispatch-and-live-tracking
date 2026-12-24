@@ -68,6 +68,11 @@ class PaymentService:
             if not o:
                 await self._finish(s, evt_id, "unknown_order")
                 raise AppError("Unknown order", code="UNKNOWN_ORDER", status=404)
+            if o.status == "CANCELLED":
+                s.add(OrderEvent(order_id=order_id, type="payment.refund_required",
+                                 data={"event_id": evt_id, "amount": amount}))
+                await self._finish(s, evt_id, "order_cancelled")
+                return {"received": True, "applied": False, "reason": "order_cancelled", "refund_required": True}
             if amount is None or Decimal(str(amount)).quantize(Decimal("0.01")) != Decimal(o.total).quantize(Decimal("0.01")):
                 await self._finish(s, evt_id, "amount_mismatch")
                 raise AppError("Amount does not match order total", code="AMOUNT_MISMATCH", status=422,

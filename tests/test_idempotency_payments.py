@@ -98,3 +98,16 @@ async def test_lenient_order_shapes(client):
         assert r.json()["total"] == total and r.json()["status"] == "PLACED"
     r = await client.post("/api/orders", json={"items": []}, headers={**auth(cust["token"]), "Idempotency-Key": "x"})
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_payment_for_cancelled_order_not_applied(client):
+    a = await actors(client)
+    cust = a["customers"][0]
+    o = await place(client, cust, a["restaurants"][0], total=120)
+    r = await client.post(f"/api/orders/{o['id']}/status", json={"status": "CANCELLED"}, headers=auth(cust["token"]))
+    assert r.status_code == 200
+    raw, h = signed({"id": uuid.uuid4().hex, "type": "payment.succeeded", "data": {"order_id": o["id"], "amount": 120}})
+    r = await client.post("/api/payments/webhook", content=raw, headers=h)
+    assert r.status_code == 200 and r.json()["applied"] is False and r.json()["reason"] == "order_cancelled"
+    got = (await client.get(f"/api/orders/{o['id']}", headers=auth(cust["token"]))).json()
+    assert got["status"] == "CANCELLED" and got["payment_status"] == "PENDING"

@@ -51,13 +51,13 @@ class DispatchWorker:
         try:
             res = await self.dispatch.dispatch(msg.order_id)
             self.stats["processed"] += 1
+            await self.queue.ack(msg)  # clears the dedupe marker before any retry is scheduled
             if res.outcome == "offered":
                 self.stats["offered"] += 1
             elif res.outcome == "no_rider":
                 self.stats["no_rider"] += 1
                 backoff = min(self.cfg.dispatch_retry_seconds * (1 + msg.attempt * 0.5), 10.0)
                 await self.queue.enqueue(msg.order_id, delay_s=backoff, attempt=msg.attempt + 1)
-            await self.queue.ack(msg)
         except Exception:
             log.exception("dispatch failed for %s (will be redelivered)", msg.order_id)
 

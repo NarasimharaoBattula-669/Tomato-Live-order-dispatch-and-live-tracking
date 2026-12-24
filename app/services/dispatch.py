@@ -238,6 +238,7 @@ class DispatchService:
             ids = list(await s.scalars(select(Order.id).where(
                 Order.status == OrderStatus.READY, Order.rider_id.is_(None),
                 ~exists().where(and_(Offer.order_id == Order.id, Offer.status == "pending"))).limit(500)))
+        n = 0
         for oid in ids:
-            await self.queue.enqueue(oid)
-        return len(ids)
+            n += await self.queue.enqueue(oid, only_if_absent=True)  # never duplicate a queued/retrying job
+        return n

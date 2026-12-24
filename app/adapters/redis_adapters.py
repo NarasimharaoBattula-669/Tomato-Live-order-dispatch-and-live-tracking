@@ -98,6 +98,8 @@ class RedisEventBus:
 STREAM = "dispatch:stream"
 GROUP = "dispatchers"
 DELAYED = "dispatch:delayed"
+INQ = "dispatch:inq:{}"   # marker: order already has a queued job (dedupe for the safety-net sweep)
+INQ_TTL = 60
 
 # Move due delayed jobs into the stream atomically.
 _PROMOTE_LUA = """
@@ -130,11 +132,18 @@ class RedisStreamQueue:
                 raise
         self._ready = True
 
-    async def enqueue(self, order_id: str, delay_s: float = 0.0, attempt: int = 0) -> None:
+    async def enqueue(self, order_id: str, delay_s: float = 0.0, attempt: int = 0, only_if_absent: bool = False) -> bool:
+        marker = INQ.format(order_id)
+        if only_if_absent:
+            if not await self.r.set(marker, 1, nx=True, ex=INQ_TTL):
+                return False  # already queued or waiting for a retry
+        else:
+            await self.r.set(marker, 1, ex=INQ_TTL)
         if delay_s > 0:
             await self.r.zadd(DELAYED, {f"{order_id}|{attempt}": time.time() + delay_s})
         else:
             await self.r.xadd(STREAM, {"order_id": order_id, "attempt": attempt}, maxlen=100000, approximate=True)
+        return True
 
     async def consume(self, consumer: str, count: int, block_ms: int) -> list[QueueMessage]:
         await self._ensure_group()
@@ -157,6 +166,7 @@ class RedisStreamQueue:
         async with self.r.pipeline(transaction=False) as p:
             p.xack(STREAM, GROUP, msg.id)
             p.xdel(STREAM, msg.id)
+            p.delete(INQ.format(msg.order_id))
             await p.execute()
 
     async def promote_due(self) -> int:
